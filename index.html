@@ -142,7 +142,7 @@
         return Promise.all([
           loadResourceSection(client, patientId, "AllergyIntolerance", "allergies", "allergies-status", renderAllergy),
           loadResourceSection(client, patientId, "Condition", "conditions", "conditions-status", renderCondition),
-          loadResourceSection(client, patientId, "MedicationRequest", "medications", "medications-status", renderMedication),
+          loadResourceSection(client, patientId, "MedicationRequest", "medications", "medications-status", renderMedication, activeMedications),
           loadResourceSection(client, patientId, "Immunization", "immunizations", "immunizations-status", renderImmunization, latestImmunizations),
           loadObservationSection(client, patientId)
         ]).then(function (rows) {
@@ -267,6 +267,12 @@
       var date = record.authoredOn ? " · " + dateLabel(record.authoredOn) : "";
       return name + " · Status: " + (record.status || "not recorded")
         + (directions ? " · Directions: " + directions : "") + date + " · " + recordUpdatedLabel(record);
+    }
+
+    // FHIR uses the status code "active" for medication requests that are current.
+    // Exclude completed, stopped, cancelled, and other non-active requests.
+    function activeMedications(records) {
+      return records.filter(function (record) { return record.status === "active"; });
     }
 
     function renderImmunization(record) {
@@ -445,7 +451,7 @@
       var patientEntry = bundleEntry(data.patient);
       var problemEntries = (data.conditions || []).map(bundleEntry);
       var allergyEntries = (data.allergies || []).map(bundleEntry);
-      var medicationEntries = (data.medications || []).map(bundleEntry);
+      var medicationEntries = activeMedications(data.medications || []).map(bundleEntry);
       var immunizationEntries = latestImmunizations(data.immunizations || []).map(bundleEntry);
       var observationEntries = latestObservations(data.observations || []).map(bundleEntry);
       var now = new Date().toISOString();
