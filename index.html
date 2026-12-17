@@ -13,6 +13,8 @@
     h1 { margin-top: 0; font-size: 1.75rem; line-height: 1.2; }
     h2 { margin: 1.5rem 0 0.5rem; font-size: 1.25rem; }
     .identity { margin: 0; }
+    ul { padding-left: 1.25rem; }
+    li { padding: 0.25rem 0; }
     dl { margin: 0; }
     .result { display: grid; grid-template-columns: minmax(8rem, 1fr) 2fr; gap: 0.25rem 1rem; padding: 0.75rem 0; border-top: 1px solid #c7d0da; }
     dt { font-weight: 700; }
@@ -33,30 +35,63 @@
     <h1>Patient record</h1>
     <section id="signed-out" aria-labelledby="signed-out-heading">
       <h2 id="signed-out-heading">Sign in</h2>
-      <p>Sign in as a patient to view your identity and recent results from the SMART sandbox.</p>
+      <p>Sign in as a patient to view demographics, allergies, conditions, medications, immunizations, and observations from the SMART sandbox.</p>
       <ul>
         <li><a href="./launch.html">Sign in</a></li>
         <li><a href="./health.html">Health check</a></li>
       </ul>
     </section>
     <section id="record" hidden aria-labelledby="identity-heading">
-      <h2 id="identity-heading">Patient identity</h2>
-      <p id="identity" class="identity"></p>
-      <h2>Recent results</h2>
-      <p id="loading" class="status" role="status">Loading patient record…</p>
-      <p id="observation-error" class="error" role="alert" hidden></p>
-      <p id="empty-state" hidden>The sandbox patient has no matching observations.</p>
-      <dl aria-label="Recent results">
-        <div class="result"><dt>Height</dt><dd id="height">Not recorded</dd></div>
-        <div class="result"><dt>Blood pressure</dt><dd id="blood-pressure">Not recorded</dd></div>
-        <div class="result"><dt>HDL</dt><dd id="hdl">Not recorded</dd></div>
-        <div class="result"><dt>LDL</dt><dd id="ldl">Not recorded</dd></div>
+      <h2 id="identity-heading">Demographics</h2>
+      <dl aria-label="Patient demographics">
+        <div class="result"><dt>Name</dt><dd id="demographic-name">Not recorded</dd></div>
+        <div class="result"><dt>Birth date</dt><dd id="demographic-birth-date">Not recorded</dd></div>
+        <div class="result"><dt>Age</dt><dd id="demographic-age">Not recorded</dd></div>
+        <div class="result"><dt>Gender</dt><dd id="demographic-gender">Not recorded</dd></div>
+        <div class="result"><dt>Contact</dt><dd id="demographic-contact">Not recorded</dd></div>
+        <div class="result"><dt>Address</dt><dd id="demographic-address">Not recorded</dd></div>
       </dl>
+      <p id="loading" class="status" role="status">Loading patient record…</p>
+      <section aria-labelledby="allergies-heading">
+        <h2 id="allergies-heading">Allergies and intolerances</h2>
+        <p id="allergies-status" class="status">Loading allergies…</p>
+        <ul id="allergies"></ul>
+      </section>
+      <section aria-labelledby="conditions-heading">
+        <h2 id="conditions-heading">Conditions</h2>
+        <p id="conditions-status" class="status">Loading conditions…</p>
+        <ul id="conditions"></ul>
+      </section>
+      <section aria-labelledby="medications-heading">
+        <h2 id="medications-heading">Medications and prescriptions</h2>
+        <p id="medications-status" class="status">Loading medications…</p>
+        <ul id="medications"></ul>
+      </section>
+      <section aria-labelledby="immunizations-heading">
+        <h2 id="immunizations-heading">Immunizations</h2>
+        <p id="immunizations-status" class="status">Loading immunizations…</p>
+        <ul id="immunizations"></ul>
+      </section>
+      <section aria-labelledby="observations-heading">
+        <h2 id="observations-heading">Observations</h2>
+        <p id="observations-status" class="status">Loading observations…</p>
+        <ul id="observations"></ul>
+        <h3>Selected recent results</h3>
+        <p id="observation-error" class="error" role="alert" hidden></p>
+        <p id="empty-state" hidden>No height, blood pressure, HDL, or LDL observations were found.</p>
+        <dl aria-label="Selected recent results">
+          <div class="result"><dt>Height</dt><dd id="height">Not recorded</dd></div>
+          <div class="result"><dt>Blood pressure</dt><dd id="blood-pressure">Not recorded</dd></div>
+          <div class="result"><dt>HDL</dt><dd id="hdl">Not recorded</dd></div>
+          <div class="result"><dt>LDL</dt><dd id="ldl">Not recorded</dd></div>
+        </dl>
+      </section>
       <p><a href="./" id="sign-out">Sign out</a></p>
     </section>
     <p id="error" class="error" role="alert" hidden></p>
   </main>
   <script>
+    // These LOINC codes identify the Observation types used in the selected-results summary.
     var resultCodes = ["8302-2", "85354-9", "8480-6", "8462-4", "2085-9", "13457-7"];
     var params = new URLSearchParams(location.search);
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
@@ -75,38 +110,145 @@
 
     // This reads the Patient identity first, then shows observations or a plain
     // language Observation error while keeping the identity visible.
+    // First read Patient for demographics, then load each clinical section in parallel.
+    // Each section handles its own error so one missing data type does not hide the others.
     function loadRecord(client) {
       return client.patient.read().then(function (patient) {
-        showIdentity(patient);
+        showDemographics(patient);
         document.getElementById("signed-out").hidden = true;
         document.getElementById("record").hidden = false;
-        return searchObservations(client, client.patient.id).then(function (observations) {
+        var patientId = client.patient.id;
+        return Promise.all([
+          loadResourceSection(client, patientId, "AllergyIntolerance", "allergies", "allergies-status", renderAllergy),
+          loadResourceSection(client, patientId, "Condition", "conditions", "conditions-status", renderCondition),
+          loadResourceSection(client, patientId, "MedicationRequest", "medications", "medications-status", renderMedication),
+          loadResourceSection(client, patientId, "Immunization", "immunizations", "immunizations-status", renderImmunization),
+          loadObservationSection(client, patientId)
+        ]).then(function () {
           document.getElementById("loading").hidden = true;
-          if (!observations.length) document.getElementById("empty-state").hidden = false;
-          showResults(observations);
-        }).catch(function () {
-          document.getElementById("loading").hidden = true;
-          document.getElementById("observation-error").textContent =
-            "Recent results could not be loaded. Please try again later.";
-          document.getElementById("observation-error").hidden = false;
         });
       }).catch(function (error) { showPageError(error); });
     }
 
-    // This requests only the listed LOINC Observations for the authorized patient
-    // and reads each returned resource from the search Bundle.
-    function searchObservations(client, patientId) {
-      var tokens = resultCodes.map(function (code) { return "http://loinc.org|" + code; }).join(",");
-      var query = "Observation?patient=" + encodeURIComponent(patientId)
-        + "&code=" + encodeURIComponent(tokens) + "&_sort=-date&_count=100";
+    // FHIR search returns a Bundle (a container of matching records). The patient
+    // parameter limits every search to the person who signed in.
+    function searchResources(client, patientId, resourceType) {
+      var query = resourceType + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
       return client.request(query).then(function (bundle) {
         return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; })
-          .filter(function (resource) { return resource && resource.resourceType === "Observation"; });
+          .filter(function (resource) { return resource && resource.resourceType === resourceType; });
       });
+    }
+
+    // Load one section, render each matching record, and show an empty or error
+    // message when appropriate. A failure here does not stop the other sections.
+    function loadResourceSection(client, patientId, resourceType, listId, statusId, renderItem) {
+      var list = document.getElementById(listId);
+      var status = document.getElementById(statusId);
+      return searchResources(client, patientId, resourceType).then(function (records) {
+        status.hidden = true;
+        if (!records.length) {
+          status.textContent = "No " + sectionName(resourceType) + " records were found.";
+          status.hidden = false;
+          return records;
+        }
+        records.forEach(function (record) {
+          var item = document.createElement("li");
+          item.appendChild(document.createTextNode(renderItem(record)));
+          list.appendChild(item);
+        });
+        return records;
+      }).catch(function () {
+        status.textContent = "Could not load " + sectionName(resourceType) + ". Please try again later.";
+        status.hidden = false;
+        return [];
+      });
+    }
+
+    function loadObservationSection(client, patientId) {
+      var status = document.getElementById("observations-status");
+      return searchResources(client, patientId, "Observation").then(function (records) {
+        status.hidden = true;
+        records.forEach(function (record) {
+          var item = document.createElement("li");
+          item.appendChild(document.createTextNode(renderObservation(record)));
+          document.getElementById("observations").appendChild(item);
+        });
+        document.getElementById("empty-state").hidden = showResults(records);
+      }).catch(function () {
+        status.textContent = "Could not load observations. Please try again later.";
+        status.hidden = false;
+        document.getElementById("observation-error").textContent = "The selected recent results could not be loaded.";
+        document.getElementById("observation-error").hidden = false;
+      });
+    }
+
+    function sectionName(resourceType) {
+      return {
+        AllergyIntolerance: "allergy or intolerance",
+        Condition: "condition",
+        MedicationRequest: "medication",
+        Immunization: "immunization",
+        Observation: "observation"
+      }[resourceType] || "health record";
+    }
+
+    // Coded FHIR fields can contain a readable text label or a list of coded names.
+    // Prefer the supplied text, then the first display name or code as a fallback.
+    function conceptName(concept) {
+      if (!concept) return "Not recorded";
+      if (concept.text) return concept.text;
+      var coding = (concept.coding || []).filter(Boolean)[0];
+      return coding ? (coding.display || coding.code || "Not recorded") : "Not recorded";
+    }
+
+    function dateLabel(value) {
+      return value ? "Date: " + value : "Date not recorded";
+    }
+
+    function renderAllergy(record) {
+      var name = conceptName(record.code);
+      var criticality = record.criticality ? " · Criticality: " + record.criticality : "";
+      var status = record.clinicalStatus ? " · Status: " + conceptName(record.clinicalStatus) : "";
+      var reaction = record.reaction && record.reaction[0]
+        ? " · Reaction: " + conceptName(record.reaction[0].manifestation && record.reaction[0].manifestation[0]) : "";
+      return name + criticality + status + reaction;
+    }
+
+    function renderCondition(record) {
+      var name = conceptName(record.code);
+      var status = record.clinicalStatus ? " · Status: " + conceptName(record.clinicalStatus) : "";
+      var date = record.onsetDateTime || record.recordedDate;
+      return name + status + (date ? " · " + dateLabel(date) : "");
+    }
+
+    function renderMedication(record) {
+      var name = record.medicationCodeableConcept
+        ? conceptName(record.medicationCodeableConcept)
+        : (record.medicationReference && record.medicationReference.display) || "Medication not named";
+      var directions = (record.dosageInstruction || []).map(function (dose) { return dose.text; })
+        .filter(Boolean).join("; ");
+      var date = record.authoredOn ? " · " + dateLabel(record.authoredOn) : "";
+      return name + " · Status: " + (record.status || "not recorded")
+        + (directions ? " · Directions: " + directions : "") + date;
+    }
+
+    function renderImmunization(record) {
+      return conceptName(record.vaccineCode) + " · Status: " + (record.status || "not recorded")
+        + " · " + dateLabel(record.occurrenceDateTime || record.occurrenceString);
+    }
+
+    function renderObservation(record) {
+      var value = record.valueQuantity
+        ? record.valueQuantity.value + (record.valueQuantity.unit ? " " + record.valueQuantity.unit : "")
+        : (record.valueString || record.valueCodeableConcept && conceptName(record.valueCodeableConcept) || "Value not recorded");
+      return conceptName(record.code) + ": " + value + " · "
+        + dateLabel(record.effectiveDateTime || record.issued);
     }
 
     // This selects the newest result for a code by effectiveDateTime, falling
     // back to issued, so the student sees one recent value per result.
+    // A person may have many readings of one kind. Keep the one with the newest date.
     function latestForCode(observations, code) {
       return observations.filter(function (observation) {
         return hasCode(observation.code, code);
@@ -131,12 +273,26 @@
 
     // This reads name, gender, and birthDate defensively from the Patient and
     // calculates age when possible; the student sees identity before results.
-    function showIdentity(patient) {
+    // Display basic Patient details and contact information as plain text.
+    function showDemographics(patient) {
       var birthDate = patient.birthDate || "";
-      document.getElementById("identity").textContent = [
-        formatName(patient.name), patient.gender || "Gender not recorded",
-        birthDate || "Birth date not recorded", formatAge(birthDate)
-      ].join(" · ");
+      setText("demographic-name", formatName(patient.name));
+      setText("demographic-birth-date", birthDate || "Not recorded");
+      setText("demographic-age", formatAge(birthDate));
+      setText("demographic-gender", patient.gender || "Not recorded");
+      var contacts = (patient.telecom || []).map(function (item) {
+        return item && item.value ? item.value : "";
+      }).filter(Boolean);
+      setText("demographic-contact", contacts.join(", ") || "Not recorded");
+      var addresses = (patient.address || []).map(function (address) {
+        return (address.line || []).concat([address.city, address.state, address.postalCode, address.country])
+          .filter(Boolean).join(", ");
+      }).filter(Boolean);
+      setText("demographic-address", addresses.join("; ") || "Not recorded");
+    }
+
+    function setText(id, value) {
+      document.getElementById(id).textContent = value;
     }
 
     // This formats the Patient name list without assuming a first name or given
@@ -154,10 +310,10 @@
     // This derives age from the Patient birth date; the student sees a clear
     // fallback when no birth date is recorded.
     function formatAge(birthDate) {
-      if (!birthDate) return "Age not recorded";
+      if (!birthDate) return "Not recorded";
       var parts = birthDate.split("-").map(Number);
       var year = parts[0];
-      if (!year) return "Age not recorded";
+      if (!year) return "Not recorded";
       var month = (parts[1] || 1) - 1;
       var day = parts[2] || 1;
       var today = new Date();
@@ -176,6 +332,7 @@
 
     // This shows the four requested results, preferring blood-pressure panel
     // components and falling back to separate systolic and diastolic Observations.
+    // Fill the small quick-view summary from the full Observation records.
     function showResults(observations) {
       var height = latestForCode(observations, "8302-2");
       var panel = latestForCode(observations, "85354-9");
@@ -200,10 +357,12 @@
       setResult("blood-pressure", bpDateSource, bpValue);
       setResult("hdl", hdl, formatQuantity(hdl));
       setResult("ldl", ldl, formatQuantity(ldl));
+      return Boolean(height || panel || systolic || diastolic || hdl || ldl);
     }
 
     // This writes a result and its effectiveDateTime or issued date into its
     // labeled row; the student sees Not recorded if the resource has no value.
+    // Put a result value and, when available, its date into the matching row.
     function setResult(id, observation, value) {
       var node = document.getElementById(id);
       node.textContent = "";
@@ -217,8 +376,8 @@
       }
     }
 
-    // This displays a readable sign-in or Patient-read error as text instead
-    // of leaving the page blank; the student sees what went wrong.
+    // Sign-in and Patient-read errors mean the app cannot identify who signed in.
+    // Show a visible message instead of leaving the page blank.
     function showPageError(error) {
       document.getElementById("error").textContent =
         "The patient record could not be opened. Please sign in again.";
