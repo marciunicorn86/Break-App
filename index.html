@@ -47,6 +47,7 @@
         <div class="result"><dt>Name</dt><dd id="demographic-name">Not recorded</dd></div>
         <div class="result"><dt>Birth date</dt><dd id="demographic-birth-date">Not recorded</dd></div>
         <div class="result"><dt>Age</dt><dd id="demographic-age">Not recorded</dd></div>
+        <div class="result"><dt>Patient record updated</dt><dd id="demographic-updated">Not recorded</dd></div>
         <div class="result"><dt>Gender</dt><dd id="demographic-gender">Not recorded</dd></div>
         <div class="result"><dt>Contact</dt><dd id="demographic-contact">Not recorded</dd></div>
         <div class="result"><dt>Address</dt><dd id="demographic-address">Not recorded</dd></div>
@@ -75,8 +76,7 @@
       <section aria-labelledby="observations-heading">
         <h2 id="observations-heading">Observations</h2>
         <p id="observations-status" class="status">Loading observations…</p>
-        <ul id="observations"></ul>
-        <h3>Selected recent results</h3>
+        <h3>Most recent selected results</h3>
         <p id="observation-error" class="error" role="alert" hidden></p>
         <p id="empty-state" hidden>No height, blood pressure, HDL, or LDL observations were found.</p>
         <dl aria-label="Selected recent results">
@@ -133,7 +133,8 @@
     // FHIR search returns a Bundle (a container of matching records). The patient
     // parameter limits every search to the person who signed in.
     function searchResources(client, patientId, resourceType) {
-      var query = resourceType + "?patient=" + encodeURIComponent(patientId) + "&_count=100";
+      var sort = resourceType === "Observation" ? "&_sort=-date" : "";
+      var query = resourceType + "?patient=" + encodeURIComponent(patientId) + sort + "&_count=100";
       return client.request(query).then(function (bundle) {
         return ((bundle && bundle.entry) || []).map(function (entry) { return entry.resource; })
           .filter(function (resource) { return resource && resource.resourceType === resourceType; });
@@ -165,19 +166,16 @@
       });
     }
 
+    // The selected-results cards use latestForCode(), so older readings of the
+    // same type are not shown. Other sections keep their full clinical record lists.
     function loadObservationSection(client, patientId) {
       var status = document.getElementById("observations-status");
       return searchResources(client, patientId, "Observation").then(function (records) {
         status.hidden = true;
-        records.forEach(function (record) {
-          var item = document.createElement("li");
-          item.appendChild(document.createTextNode(renderObservation(record)));
-          document.getElementById("observations").appendChild(item);
-        });
         document.getElementById("empty-state").hidden = showResults(records);
       }).catch(function () {
-        status.textContent = "Could not load observations. Please try again later.";
         status.hidden = false;
+        status.textContent = "Could not load observations. Please try again later.";
         document.getElementById("observation-error").textContent = "The selected recent results could not be loaded.";
         document.getElementById("observation-error").hidden = false;
       });
@@ -202,6 +200,12 @@
       return coding ? (coding.display || coding.code || "Not recorded") : "Not recorded";
     }
 
+    // FHIR meta.lastUpdated tells when this server last saved the record version.
+    function recordUpdatedLabel(record) {
+      var value = record && record.meta && record.meta.lastUpdated;
+      return value ? "Last updated in record: " + value.slice(0, 10) : "Update date not recorded";
+    }
+
     function dateLabel(value) {
       return value ? "Date: " + value : "Date not recorded";
     }
@@ -212,14 +216,14 @@
       var status = record.clinicalStatus ? " · Status: " + conceptName(record.clinicalStatus) : "";
       var reaction = record.reaction && record.reaction[0]
         ? " · Reaction: " + conceptName(record.reaction[0].manifestation && record.reaction[0].manifestation[0]) : "";
-      return name + criticality + status + reaction;
+      return name + criticality + status + reaction + " · " + recordUpdatedLabel(record);
     }
 
     function renderCondition(record) {
       var name = conceptName(record.code);
       var status = record.clinicalStatus ? " · Status: " + conceptName(record.clinicalStatus) : "";
       var date = record.onsetDateTime || record.recordedDate;
-      return name + status + (date ? " · " + dateLabel(date) : "");
+      return name + status + (date ? " · " + dateLabel(date) : "") + " · " + recordUpdatedLabel(record);
     }
 
     function renderMedication(record) {
@@ -230,20 +234,13 @@
         .filter(Boolean).join("; ");
       var date = record.authoredOn ? " · " + dateLabel(record.authoredOn) : "";
       return name + " · Status: " + (record.status || "not recorded")
-        + (directions ? " · Directions: " + directions : "") + date;
+        + (directions ? " · Directions: " + directions : "") + date + " · " + recordUpdatedLabel(record);
     }
 
     function renderImmunization(record) {
       return conceptName(record.vaccineCode) + " · Status: " + (record.status || "not recorded")
-        + " · " + dateLabel(record.occurrenceDateTime || record.occurrenceString);
-    }
-
-    function renderObservation(record) {
-      var value = record.valueQuantity
-        ? record.valueQuantity.value + (record.valueQuantity.unit ? " " + record.valueQuantity.unit : "")
-        : (record.valueString || record.valueCodeableConcept && conceptName(record.valueCodeableConcept) || "Value not recorded");
-      return conceptName(record.code) + ": " + value + " · "
-        + dateLabel(record.effectiveDateTime || record.issued);
+        + " · " + dateLabel(record.occurrenceDateTime || record.occurrenceString)
+        + " · " + recordUpdatedLabel(record);
     }
 
     // This selects the newest result for a code by effectiveDateTime, falling
@@ -279,6 +276,7 @@
       setText("demographic-name", formatName(patient.name));
       setText("demographic-birth-date", birthDate || "Not recorded");
       setText("demographic-age", formatAge(birthDate));
+      setText("demographic-updated", recordUpdatedLabel(patient));
       setText("demographic-gender", patient.gender || "Not recorded");
       var contacts = (patient.telecom || []).map(function (item) {
         return item && item.value ? item.value : "";
@@ -362,7 +360,7 @@
 
     // This writes a result and its effectiveDateTime or issued date into its
     // labeled row; the student sees Not recorded if the resource has no value.
-    // Put a result value and, when available, its date into the matching row.
+    // Put the result value, its clinical date, and the record-update date into the row.
     function setResult(id, observation, value) {
       var node = document.getElementById(id);
       node.textContent = "";
@@ -374,6 +372,10 @@
         dateNode.textContent = "Date: " + date;
         node.appendChild(dateNode);
       }
+      var updatedNode = document.createElement("span");
+      updatedNode.className = "date";
+      updatedNode.textContent = recordUpdatedLabel(observation);
+      node.appendChild(updatedNode);
     }
 
     // Sign-in and Patient-read errors mean the app cannot identify who signed in.
