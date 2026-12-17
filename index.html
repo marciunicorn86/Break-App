@@ -143,7 +143,7 @@
           loadResourceSection(client, patientId, "AllergyIntolerance", "allergies", "allergies-status", renderAllergy),
           loadResourceSection(client, patientId, "Condition", "conditions", "conditions-status", renderCondition),
           loadResourceSection(client, patientId, "MedicationRequest", "medications", "medications-status", renderMedication),
-          loadResourceSection(client, patientId, "Immunization", "immunizations", "immunizations-status", renderImmunization),
+          loadResourceSection(client, patientId, "Immunization", "immunizations", "immunizations-status", renderImmunization, latestImmunizations),
           loadObservationSection(client, patientId)
         ]).then(function (rows) {
           summaryData = {
@@ -172,10 +172,11 @@
 
     // Load one section, render each matching record, and show an empty or error
     // message when appropriate. A failure here does not stop the other sections.
-    function loadResourceSection(client, patientId, resourceType, listId, statusId, renderItem) {
+    function loadResourceSection(client, patientId, resourceType, listId, statusId, renderItem, selectRecords) {
       var list = document.getElementById(listId);
       var status = document.getElementById(statusId);
       return searchResources(client, patientId, resourceType).then(function (records) {
+        if (selectRecords) records = selectRecords(records);
         status.hidden = true;
         if (!records.length) {
           status.textContent = "No " + sectionName(resourceType) + " records were found.";
@@ -272,6 +273,35 @@
       return conceptName(record.vaccineCode) + " · Status: " + (record.status || "not recorded")
         + " · " + dateLabel(record.occurrenceDateTime || record.occurrenceString)
         + " · " + recordUpdatedLabel(record);
+    }
+
+    // Group vaccination records by vaccine code and keep the most recent dose
+    // within each type. Prefer the vaccination date; use the server update date
+    // only when the clinical date is missing or unreadable.
+    function latestImmunizations(records) {
+      var latestByVaccine = new Map();
+      records.forEach(function (record, index) {
+        var concept = record.vaccineCode || {};
+        var coding = (concept.coding || []).filter(Boolean)[0];
+        var key = coding
+          ? (coding.system || "") + "|" + (coding.code || coding.display || "")
+          : concept.text || record.id || "unknown-" + index;
+        var previous = latestByVaccine.get(key);
+        if (!previous || immunizationTime(record) > immunizationTime(previous)) {
+          latestByVaccine.set(key, record);
+        }
+      });
+      return Array.from(latestByVaccine.values())
+        .sort(function (left, right) { return immunizationTime(right) - immunizationTime(left); });
+    }
+
+    function immunizationTime(record) {
+      var givenAt = record.occurrenceDateTime || record.occurrenceString;
+      var time = givenAt ? Date.parse(givenAt) : NaN;
+      if (Number.isFinite(time)) return time;
+      var updatedAt = record.meta && record.meta.lastUpdated;
+      time = updatedAt ? Date.parse(updatedAt) : NaN;
+      return Number.isFinite(time) ? time : 0;
     }
 
     // This selects the newest result for a code by effectiveDateTime, falling
@@ -416,7 +446,7 @@
       var problemEntries = (data.conditions || []).map(bundleEntry);
       var allergyEntries = (data.allergies || []).map(bundleEntry);
       var medicationEntries = (data.medications || []).map(bundleEntry);
-      var immunizationEntries = (data.immunizations || []).map(bundleEntry);
+      var immunizationEntries = latestImmunizations(data.immunizations || []).map(bundleEntry);
       var observationEntries = latestObservations(data.observations || []).map(bundleEntry);
       var now = new Date().toISOString();
 
